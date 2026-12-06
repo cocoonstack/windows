@@ -141,35 +141,37 @@ screen as an immediate failure.
 | Component        | Version      | Notes                                                                        |
 |------------------|--------------|------------------------------------------------------------------------------|
 | Cloud Hypervisor | **v51+**     | Use [cocoonstack/cloud-hypervisor `dev`][ch-fork] for full Windows support   |
-| Firmware         | **patched**  | Use [cocoonstack/rust-hypervisor-firmware `dev`][fw-fork] for ACPI shutdown  |
+| Firmware         | **EDK2**     | [cloud-hypervisor/edk2][edk2] `ch-1e1b96f126` `CLOUDHV.fd`; rust-hypervisor-firmware cannot boot on the CH fork `dev` |
 | virtio-win       | **0.1.285**  | Latest stable; the patched CH fork's ctrl_queue + used_len fixes make 0.1.285 work on CH |
 | QEMU (build)     | **≥ 8.x**    | Build host only — production runs on Cloud Hypervisor                        |
 | xorriso (build)  | **any**      | Required to repack the Windows ISO; legacy `mkisofs` can't handle >4 GiB `install.wim` |
 | OVMF (build)     | **secboot**  | `OVMF_CODE_4M.secboot.fd` — Win11 requires Secure Boot                       |
 
-With our [CH fork][ch-fork] and [firmware fork][fw-fork], the known Windows issues on Cloud Hypervisor are resolved:
+With our [CH fork][ch-fork] and EDK2, the known Windows issues on Cloud Hypervisor are resolved:
 - v51 BSOD fixed ([#7849][ch-7849], [PR #7936][ch-7936])
 - virtio-win 0.1.285 works ([#7925][ch-7925], ctrl_queue + used_len fix)
-- ACPI power-button shutdown works ([firmware#422][fw-422], [firmware PR #423][fw-423])
+- ACPI power-button shutdown works: EDK2 implements `ResetSystem` (the rust-hypervisor-firmware gap was [firmware#422][fw-422])
+
+The CH fork `dev` lets the guest assign PCI BAR addresses. rust-hypervisor-firmware (including the cocoonstack `dev` build) cannot boot any guest under it: install EDK2 before you install the CH fork.
 
 Install patched binaries:
 
 ```bash
+curl -fsSL -o /usr/local/share/cloud-hypervisor/CLOUDHV.fd \
+  https://github.com/cloud-hypervisor/edk2/releases/download/ch-1e1b96f126/CLOUDHV.fd
+echo "9fb511fc0dd423d90a79615a90a8ace9b9e078b4a115ea2c459e0ac2f4e60218  /usr/local/share/cloud-hypervisor/CLOUDHV.fd" | sha256sum -c
+
 curl -fsSL -o /usr/local/bin/cloud-hypervisor \
   https://github.com/cocoonstack/cloud-hypervisor/releases/download/dev/cloud-hypervisor-x86_64
 chmod +x /usr/local/bin/cloud-hypervisor
-
-curl -fsSL -o /usr/local/share/cloud-hypervisor/CLOUDHV.fd \
-  https://github.com/cocoonstack/rust-hypervisor-firmware/releases/download/dev/hypervisor-fw
 ```
 
 [ch-fork]: https://github.com/cocoonstack/cloud-hypervisor/tree/dev
-[fw-fork]: https://github.com/cocoonstack/rust-hypervisor-firmware/tree/dev
+[edk2]: https://github.com/cloud-hypervisor/edk2/releases
 [ch-7849]: https://github.com/cloud-hypervisor/cloud-hypervisor/issues/7849
 [ch-7925]: https://github.com/cloud-hypervisor/cloud-hypervisor/issues/7925
 [ch-7936]: https://github.com/cloud-hypervisor/cloud-hypervisor/pull/7936
 [fw-422]: https://github.com/cloud-hypervisor/rust-hypervisor-firmware/issues/422
-[fw-423]: https://github.com/cloud-hypervisor/rust-hypervisor-firmware/pull/423
 
 ### Building via GitHub Actions
 
@@ -259,7 +261,7 @@ The TPM 2.0 swtpm socket is also non-negotiable — Win11 checks for both.
 
 **5. Windows 11 25H2 hides the power-button action in `powercfg`.** The `SUB_BUTTONS\PBUTTONACTION` setting has `Attributes=1` (hidden) by default on 25H2, so `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 3` silently no-ops when using the friendly alias. Fix in autounattend: `powercfg /attributes ... -ATTRIB_HIDE` first, then `setacvalueindex` by full GUID. Without this, the Cocoon-side ACPI power-button shutdown never takes effect even though everything else looks configured.
 
-**6. Setup's Phase 1 → Phase 2 reboot sometimes hangs on QEMU/OVMF.** Windows Setup's `wpeutil reboot` calls EFI `RT::ResetSystem` which doesn't always return under our QEMU + secboot OVMF + virtio-blk configuration — Setup ends up spinning in WinPE at 100 % CPU with zero further disk writes for an indefinite time. The workflow guards against this: if the qcow2 has been >5 GiB and hasn't grown for 20 minutes, it issues a QMP `system_reset` to force a host-level reboot. Cloud Hypervisor production boots (with `rust-hypervisor-firmware`, not OVMF) are unaffected; this only bites the QEMU install pipeline.
+**6. Setup's Phase 1 → Phase 2 reboot sometimes hangs on QEMU/OVMF.** Windows Setup's `wpeutil reboot` calls EFI `RT::ResetSystem` which doesn't always return under our QEMU + secboot OVMF + virtio-blk configuration — Setup ends up spinning in WinPE at 100 % CPU with zero further disk writes for an indefinite time. The workflow guards against this: if the qcow2 has been >5 GiB and hasn't grown for 20 minutes, it issues a QMP `system_reset` to force a host-level reboot. Cloud Hypervisor production boots (with EDK2 `CLOUDHV.fd`, not OVMF) are unaffected; this only bites the QEMU install pipeline.
 
 #### Build steps
 
